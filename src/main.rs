@@ -90,18 +90,91 @@ fn cmd_journals() {
     }
 }
 
+fn cmd_summarize(target_name: Option<&str>) {
+    let dir = Path::new(r"C:\Users\revan\Downloads\Jurnal");
+    if !dir.exists() {
+        eprintln!("Folder Jurnal belum ada: {}", dir.display());
+        std::process::exit(1);
+    }
+    let mut pdfs: Vec<(String, std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("pdf")).unwrap_or(false) {
+                let name = e.file_name().to_string_lossy().to_string();
+                let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                pdfs.push((name, p, mtime));
+            }
+        }
+    }
+    pdfs.sort_by(|a, b| b.2.cmp(&a.2));
+    let chosen = if let Some(q) = target_name {
+        pdfs.into_iter().find(|(n, _, _)| n.to_lowercase().contains(&q.to_lowercase()))
+    } else {
+        pdfs.into_iter().next()
+    };
+    let (fname, fpath, _) = match chosen {
+        Some(c) => c,
+        None => {
+            eprintln!("PDF tidak ditemukan di Downloads\\Jurnal.");
+            std::process::exit(1);
+        }
+    };
+
+    println!("Meringkas '{}' dengan Ollama lokal (qwen2.5:1.5b)...", fname);
+    let ps = format!(
+        r##"
+        $pdf = '{}'
+        $vaultDir = 'C:\Users\revan\Documents\Obsidian Vault\Ringkasan Jurnal'
+        New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
+        $text = ''
+        if (Get-Command uv -ErrorAction SilentlyContinue) {{
+            $text = uv run --with pypdf python -c "import pypdf; r=pypdf.PdfReader(r'$pdf'); print('\n'.join([p.extract_text() or '' for p in r.pages[:4]])[:4500])" 2>$null
+        }}
+        if ([string]::IsNullOrWhiteSpace($text)) {{ $text = "Judul/File: {}" }}
+        $prompt = "Ringkas jurnal berikut dalam Bahasa Indonesia (poin: Tujuan, Metode, Temuan Utama, Kesimpulan) dalam format Markdown singkat:`n`n$text"
+        $body = @{{ model = 'qwen2.5:1.5b'; prompt = $prompt; stream = $false }} | ConvertTo-Json -Depth 3
+        $res = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/generate' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 120
+        $outFile = Join-Path $vaultDir ("{}" -replace '\.pdf$','.md')
+        "# Ringkasan: {}`n`n$($res.response)" | Set-Content -Path $outFile -Encoding UTF8
+        Write-Output "OK: Tersimpan di $outFile"
+        "##,
+        fpath.display().to_string().replace("'", "''"),
+        fname.replace("'", "''"),
+        fname.replace("'", "''"),
+        fname.replace("'", "''")
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => println!("{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Ok(o) => {
+            eprintln!("ERR: {}", String::from_utf8_lossy(&o.stderr).trim());
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("ERR: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("status") => cmd_status(),
         Some("backup") => cmd_backup(),
         Some("journals") => cmd_journals(),
+        Some("summarize") => cmd_summarize(args.get(2).map(|s| s.as_str())),
         _ => {
-            println!("revan-cli v0.1.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
+            println!("revan-cli v0.2.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
             println!("Penggunaan:");
-            println!("  revan-cli status    -> Cek CPU, RAM, SSD C:, status Hermes & Backup");
-            println!("  revan-cli backup    -> Jalankan backup lokal ke C:\\LocalBackup");
-            println!("  revan-cli journals  -> Daftar 10 PDF jurnal terbaru di Downloads\\Jurnal");
+            println!("  revan-cli status             -> Cek CPU, RAM, SSD C:, status Hermes & Backup");
+            println!("  revan-cli backup             -> Jalankan backup lokal ke C:\\LocalBackup");
+            println!("  revan-cli journals           -> Daftar 10 PDF jurnal terbaru di Downloads\\Jurnal");
+            println!("  revan-cli summarize [nama]   -> Ringkas PDF jurnal ke Obsidian Vault (Ollama lokal)");
         }
     }
 }
