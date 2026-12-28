@@ -43,13 +43,19 @@ fn cmd_status() {
     println!("BackupDir : {}", if backup_ok { "READY (C:\\LocalBackup)" } else { "MISSING" });
 }
 
+fn ps_exe() -> String {
+    let sr = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let full = format!(r"{}\System32\WindowsPowerShell\v1.0\powershell.exe", sr);
+    if Path::new(&full).exists() { full } else { "powershell.exe".into() }
+}
+
 fn cmd_backup() {
     let script = r"C:\Users\revan\Documents\SecurityShield\AutoBackup-Local.ps1";
     if !Path::new(script).exists() {
         eprintln!("Error: {} tidak ditemukan.", script);
         std::process::exit(1);
     }
-    let out = Command::new("powershell.exe")
+    let out = Command::new(ps_exe())
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
@@ -124,6 +130,7 @@ fn cmd_summarize(target_name: Option<&str>) {
     println!("Meringkas '{}' dengan Ollama lokal (qwen2.5:1.5b)...", fname);
     let ps = format!(
         r##"
+        $env:PATH = "$env:LOCALAPPDATA\Microsoft\WinGet\Links;$env:USERPROFILE\.local\bin;$env:PATH"
         $pdf = '{}'
         $vaultDir = 'C:\Users\revan\Documents\Obsidian Vault\Ringkasan Jurnal'
         New-Item -ItemType Directory -Force -Path $vaultDir | Out-Null
@@ -144,7 +151,7 @@ fn cmd_summarize(target_name: Option<&str>) {
         fname.replace("'", "''"),
         fname.replace("'", "''")
     );
-    let out = Command::new("powershell.exe")
+    let out = Command::new(ps_exe())
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
@@ -161,6 +168,51 @@ fn cmd_summarize(target_name: Option<&str>) {
     }
 }
 
+fn cmd_zotero_sync() {
+    let ps = r##"
+        $env:PATH = "$env:LOCALAPPDATA\Microsoft\WinGet\Links;$env:USERPROFILE\.local\bin;$env:PATH"
+        $zdb = "$env:USERPROFILE\Zotero\zotero.sqlite"
+        if (-not (Test-Path $zdb)) { Write-Output "Database Zotero belum ditemukan di $zdb"; exit 0 }
+        $tmp = "$env:TEMP\zotero_ro.sqlite"
+        Copy-Item $zdb $tmp -Force
+        $outDir = 'C:\Users\revan\Documents\Obsidian Vault\Zotero Literature'
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+        $py = @"
+import sqlite3, os
+conn = sqlite3.connect(r'$tmp')
+cur = conn.cursor()
+q = '''
+SELECT i.itemID, COALESCE(v.value, 'Untitled')
+FROM items i
+JOIN itemData id ON i.itemID = id.itemID
+JOIN fields f ON id.fieldID = f.fieldID AND f.fieldName = 'title'
+JOIN itemDataValues v ON id.valueID = v.valueID
+WHERE i.itemID NOT IN (SELECT itemID FROM deletedItems)
+ORDER BY i.dateModified DESC LIMIT 15
+'''
+rows = cur.execute(q).fetchall()
+out = os.path.join(r'$outDir', 'Zotero_Recent_Index.md')
+with open(out, 'w', encoding='utf-8') as f:
+    f.write('# Zotero Recent Literature\n\n')
+    for iid, title in rows:
+        f.write(f'- **{title}** (ID: `{iid}`)\n')
+print(f'OK: {len(rows)} referensi disinkronkan ke {out}')
+"@
+        $pyExe = (Get-ChildItem "$env:LOCALAPPDATA\hermes\installs" -Filter "python.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+        if ($pyExe) { & $pyExe -c $py } else { uv run python -c $py }
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    "##;
+    let out = Command::new(ps_exe())
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => println!("{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Ok(o) => eprintln!("ERR: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        Err(e) => eprintln!("ERR: {}", e),
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -168,13 +220,15 @@ fn main() {
         Some("backup") => cmd_backup(),
         Some("journals") => cmd_journals(),
         Some("summarize") => cmd_summarize(args.get(2).map(|s| s.as_str())),
+        Some("zotero-sync") => cmd_zotero_sync(),
         _ => {
-            println!("revan-cli v0.2.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
+            println!("revan-cli v0.3.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
             println!("Penggunaan:");
             println!("  revan-cli status             -> Cek CPU, RAM, SSD C:, status Hermes & Backup");
             println!("  revan-cli backup             -> Jalankan backup lokal ke C:\\LocalBackup");
             println!("  revan-cli journals           -> Daftar 10 PDF jurnal terbaru di Downloads\\Jurnal");
             println!("  revan-cli summarize [nama]   -> Ringkas PDF jurnal ke Obsidian Vault (Ollama lokal)");
+            println!("  revan-cli zotero-sync        -> Ekspor 15 referensi terbaru Zotero ke Obsidian Vault");
         }
     }
 }
