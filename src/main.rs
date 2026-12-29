@@ -213,19 +213,87 @@ print(f'OK: {len(rows)} referensi disinkronkan ke {out}')
     }
 }
 
+fn cmd_clean() {
+    let ps = r##"
+        $removed = 0
+        $targets = @("$env:TEMP\*", "$env:APPDATA\Microsoft\Windows\Recent\*")
+        foreach ($t in $targets) {
+            Get-Item $t -ErrorAction SilentlyContinue | ForEach-Object {
+                try { Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop; $removed++ } catch {}
+            }
+        }
+        ipconfig /flushdns | Out-Null
+        $stopped = @()
+        foreach ($n in @('CrossDeviceService','CompatTelRunner','OneDrive','PowerToys','Widgets','WidgetService')) {
+            $p = Get-Process -Name $n -ErrorAction SilentlyContinue
+            if ($p) { try { $p | Stop-Process -Force -ErrorAction Stop; $stopped += $n } catch {} }
+        }
+        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class RevanMemTrim { [DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr hwProc); }' -ErrorAction SilentlyContinue
+        $trimmed = 0
+        Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+            try { if ([RevanMemTrim]::EmptyWorkingSet($_.Handle)) { $trimmed++ } } catch {}
+        }
+        $s = if ($stopped.Count -gt 0) { $stopped -join ', ' } else { 'none' }
+        Write-Output "OK: Cleaned $removed temp/recent items, DNS flushed, stopped=[$s], RAM trimmed=$trimmed procs."
+    "##;
+    let out = Command::new(ps_exe())
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => println!("{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Ok(o) => {
+            eprintln!("ERR: {}", String::from_utf8_lossy(&o.stderr).trim());
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("ERR: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn cmd_startup() {
+    let ps = r##"
+        Write-Output "=== HKCU Run ==="
+        $hkcu = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+        if ($hkcu) { $hkcu.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { Write-Output "  $($_.Name) = $($_.Value)" } }
+        Write-Output "=== HKLM Run ==="
+        $hklm = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+        if ($hklm) { $hklm.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { Write-Output "  $($_.Name) = $($_.Value)" } }
+        Write-Output "=== Startup Folder ==="
+        Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup" -File -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "  $($_.Name)" }
+    "##;
+    let out = Command::new(ps_exe())
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) => println!("{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Err(e) => {
+            eprintln!("ERR: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("status") => cmd_status(),
         Some("backup") => cmd_backup(),
+        Some("clean") => cmd_clean(),
+        Some("startup") => cmd_startup(),
         Some("journals") => cmd_journals(),
         Some("summarize") => cmd_summarize(args.get(2).map(|s| s.as_str())),
         Some("zotero-sync") => cmd_zotero_sync(),
         _ => {
-            println!("revan-cli v0.3.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
+            println!("revan-cli v0.4.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
             println!("Penggunaan:");
             println!("  revan-cli status             -> Cek CPU, RAM, SSD C:, status Hermes & Backup");
             println!("  revan-cli backup             -> Jalankan backup lokal ke C:\\LocalBackup");
+            println!("  revan-cli clean              -> Pangkas RAM + bersihkan temp/recent & DNS cache");
+            println!("  revan-cli startup            -> Audit cepat item Startup HKCU/HKLM & folder Startup");
             println!("  revan-cli journals           -> Daftar 10 PDF jurnal terbaru di Downloads\\Jurnal");
             println!("  revan-cli summarize [nama]   -> Ringkas PDF jurnal ke Obsidian Vault (Ollama lokal)");
             println!("  revan-cli zotero-sync        -> Ekspor 15 referensi terbaru Zotero ke Obsidian Vault");
