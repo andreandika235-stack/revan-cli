@@ -277,6 +277,55 @@ fn cmd_startup() {
     }
 }
 
+fn cmd_organize() {
+    let ps = r##"
+        $dl = Join-Path $env:USERPROFILE 'Downloads'
+        if (-not (Test-Path $dl)) { Write-Output "Folder Downloads tidak ditemukan."; exit 1 }
+        $moved = 0
+        $skipped = 0
+        $files = Get-ChildItem -Path $dl -File -ErrorAction SilentlyContinue
+        foreach ($f in $files) {
+            if ($f.Name -eq 'desktop.ini') { continue }
+            $ext = $f.Extension.ToLowerInvariant()
+            $lower = $f.Name.ToLowerInvariant()
+            $cat = if ($lower -match 'jurnal|sistemasi') { 'Jurnal' }
+                   elseif ($ext -in @('.jpg','.jpeg','.png','.webp','.gif','.bmp','.svg')) { 'Image' }
+                   elseif ($ext -in @('.pdf','.doc','.docx','.md','.txt','.rtf','.odt')) { 'Dokumen' }
+                   elseif ($ext -in @('.xls','.xlsx','.csv','.ods')) { 'Data & Spreadsheet' }
+                   elseif ($ext -in @('.zip','.rar','.7z','.tar','.gz')) { 'Arsip' }
+                   elseif ($ext -in @('.mp4','.mkv','.webm','.mov','.avi')) { 'Video' }
+                   elseif ($ext -in @('.exe','.msi','.msix')) { 'Aplikasi' }
+                   else { 'Lainnya' }
+            $destDir = Join-Path $dl $cat
+            if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+            $target = Join-Path $destDir $f.Name
+            if (Test-Path $target) {
+                $base = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+                $i = 1
+                do { $target = Join-Path $destDir ("{0}_{1}{2}" -f $base, $i, $f.Extension); $i++ } while (Test-Path $target)
+            }
+            try { Move-Item -LiteralPath $f.FullName -Destination $target -Force -ErrorAction Stop; $moved++ }
+            catch { $skipped++ }
+        }
+        Write-Output "OK: $moved file dirapikan, $skipped dilewati (sedang dibuka aplikasi lain)."
+    "##;
+    let out = Command::new(ps_exe())
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => println!("{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Ok(o) => {
+            eprintln!("ERR: {}", String::from_utf8_lossy(&o.stderr).trim());
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("ERR: {}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
@@ -284,16 +333,18 @@ fn main() {
         Some("backup") => cmd_backup(),
         Some("clean") => cmd_clean(),
         Some("startup") => cmd_startup(),
+        Some("organize") => cmd_organize(),
         Some("journals") => cmd_journals(),
         Some("summarize") => cmd_summarize(args.get(2).map(|s| s.as_str())),
         Some("zotero-sync") => cmd_zotero_sync(),
         _ => {
-            println!("revan-cli v0.4.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
+            println!("revan-cli v0.5.0 — Rust Bridge untuk Antigravity, Hermes & Dashboard");
             println!("Penggunaan:");
             println!("  revan-cli status             -> Cek CPU, RAM, SSD C:, status Hermes & Backup");
             println!("  revan-cli backup             -> Jalankan backup lokal ke C:\\LocalBackup");
             println!("  revan-cli clean              -> Pangkas RAM + bersihkan temp/recent & DNS cache");
             println!("  revan-cli startup            -> Audit cepat item Startup HKCU/HKLM & folder Startup");
+            println!("  revan-cli organize           -> Rapikan otomatis file berantakan di Downloads");
             println!("  revan-cli journals           -> Daftar 10 PDF jurnal terbaru di Downloads\\Jurnal");
             println!("  revan-cli summarize [nama]   -> Ringkas PDF jurnal ke Obsidian Vault (Ollama lokal)");
             println!("  revan-cli zotero-sync        -> Ekspor 15 referensi terbaru Zotero ke Obsidian Vault");
